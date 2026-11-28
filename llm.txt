@@ -2,69 +2,250 @@
 
 > PHP client for bulk image conversion, compression and resizing (WebP, AVIF, JPEG, PNG, HEIC input) via Apify, returns typed DTOs.
 
-Key facts:
+Use it to convert, compress or resize public image URLs or files uploaded to a key-value store. `convert()` blocks until the run is done; `start()`, `wait()` and `results()` split it. Local files are uploaded with `uploadFile()` first; results are download URLs and key-value store keys, which `download()` and `save()` fetch.
+
+## Quick facts
 - Package: `bitesizedinsights/bulk-image-converter-compressor`
 - Install: `composer require bitesizedinsights/bulk-image-converter-compressor`
-- PHP: ^8.3, Guzzle ^7 || ^8
-- Namespace: `ImageConverter`
-- Entry class: `ImageConverter\Client`
-- Auth: Apify API token, set via `Client::setApifyKey()`, falls back to env `APIFY_API_TOKEN` or `APIFY_TOKEN`
+- Requires: PHP ^8.3, `guzzlehttp/guzzle` ^7.0 || ^8.0
+- Namespace: `ImageConverter`, entry class `ImageConverter\Client`
+- Actor: `bite-sized-insights/bulk-image-converter-compressor-and-resizer` (https://apify.com/bite-sized-insights/bulk-image-converter-compressor-and-resizer)
 
-## Docs
-- [README](https://github.com/bitesizedinsights/bulk-image-converter-compressor-php/blob/master/README.md): usage
-- [Actor](https://apify.com/bite-sized-insights/bulk-image-converter-compressor-and-resizer): the underlying Apify Actor
+## Install and authenticate
+```bash
+composer require bitesizedinsights/bulk-image-converter-compressor
+```
 
-## API
-- `Client::__construct(?Config $config = null, ?GuzzleHttp\ClientInterface $http = null, ?Closure $sleeper = null, ?Closure $onRetry = null)`
-- `Client::setApifyKey(string $apiKey): static` - sets the Apify API key; without it `APIFY_API_TOKEN` or `APIFY_TOKEN` is read from the environment, and `MissingApiKeyException` is thrown on the first API call if neither is set
-- `Client::convert(array $urls = [], OutputFormat $outputFormat = OutputFormat::WebP, int $quality = 80, ?int $maxWidth = null, ?int $maxHeight = null, ?bool $keepAspectRatio = null, ?bool $stripMetadata = null, ?string $backgroundColor = null, array $uploadKeys = [], ?string $uploadStoreName = null, ?int $runTimeout = null, ?string $uploadStore = null): ConvertedImage[]` - one run for all images (1-1000 in total from urls and uploadKeys), waits for it, returns one ConvertedImage per processed image (fewer rows on the free plan (first 3), with duplicates, at the spending limit or after a shutdown; index is 1-based in the deduplicated list, URLs first then upload keys; a time_limit error row counts as processed); null options are not sent
-- `Client::start(...same arguments as convert()): DTO\Run` - starts one run (1-1000 images) and returns at once; the run-start POST is retried only as described under retry safety, so after any other error a run may exist (check before starting again; `ApiException::$runId` is set when the response named the run)
-- `Client::getRun(string $runId): Run` - one lookup, any status, never throws because of the status; unknown ID: ApiException code 404
-- `Client::wait(Run|string $run, ?int $timeout = null): Run` - polls until SUCCEEDED (timeout default Config::$timeout, 0 = check once, negative = InvalidArgumentException), keeps polling on ABORTING/TIMING-OUT, throws ApiException (runId, statusMessage) on FAILED/ABORTED/TIMED-OUT or timeout; never aborts the run
-- `Client::results(Run|string $run): ConvertedImage[]` - dataset of a SUCCEEDED run without waiting, ApiException otherwise (also for failed/aborted/timed-out runs); a Run object with actId is not refetched, so pass the one from wait() or the ID; `convert()` rows and `Results` helpers apply
-- `Client::abort(Run|string $run): Run` - aborts a run (POST /actor-runs/{id}/abort) and returns its new state; does not check which Actor the run belongs to
-- Run ID rules: IDs must match [A-Za-z0-9]{1,64}, else InvalidArgumentException before any request; getRun()/wait()/results() throw ApiException when the run belongs to another Actor than Config::$actorId (may need one GET /acts/{actorId} per client)
-- `Client::convertMany(array $urls = [], OutputFormat $outputFormat = OutputFormat::WebP, int $quality = 80, ?int $maxWidth = null, ?int $maxHeight = null, ?bool $keepAspectRatio = null, ?bool $stripMetadata = null, ?string $backgroundColor = null, array $uploadKeys = [], ?string $uploadStoreName = null, ?int $runTimeout = null, int $batchSize = 1000): ConvertedImage[]` - any number of images, one separately billed run per batch of at most `$batchSize` (1-1000, urls + uploadKeys together), run sequentially with the same options. Deduplicates the whole input first (same normalization as a run; urls and uploadKeys separately). `index` is rewritten to the 1-based position in the deduplicated whole input (URLs first, then upload keys), so Results helpers work on the whole input. `outputKey` is not rewritten (its number counts per batch, keys can repeat across batches); each run has its own default key-value store, use outputUrl; pass uploadStoreName with uploadKeys. Results batch by batch, within a batch in finishing order. All arguments validated before the first run (InvalidArgumentException, nothing started). Empty or all-blank input returns [] without a request or API key. A batch with fewer rows than images (free plan, spending limit, shutdown) stops the call: no further runs, results returned without exception, check Results::unprocessed(). Failed rows incl. time_limit are rows. Any error in any batch (incl. a row index outside its batch) throws BatchException, except MissingApiKeyException before the first run. A batch is never run again
-- `BatchException` (extends `ApiException`, final, namespace `ImageConverter\Exception`): readonly `$results` (ConvertedImage[] of earlier batches, whole-input index), `$batch` (failed batch, from 1), `$batchCount`, `$failed` and `$pending` (never started), each array{urls, uploadKeys} with the original array keys; `getPrevious()` = cause (e.g. SpendingLimitException, RateLimitException), `getCode()`, `$runId` (run of the failed batch, also for dataset errors; null = unknown, not proof that no run exists) and `$statusMessage` from the failed batch. The failed run may have converted and billed images and may still be running (e.g. after a polling error): before converting the failed inputs again, read it with wait($e->runId) and results($e->runId), which start no run (results() only for SUCCEEDED runs); their index counts within that batch, match by source
-- Timeouts: 1000 images may not finish within Config::$timeout (default 600 s, per run, so per batch in convertMany): unstarted images then come back as failed rows with a `time_limit: ...` error, or the client wait expires first, the run is aborted and ApiException (convertMany: BatchException) is thrown without that run's rows. Raise timeout (also sent as run timeout unless runTimeout is set) or lower batchSize
-- `Config(string $actorId = 'bite-sized-insights/bulk-image-converter-compressor-and-resizer', string $baseUrl = 'https://api.apify.com/v2', int $timeout = 600, int $requestTimeout = 90, int $maxRetries = 3, float $retryBaseDelay = 1.0, float $retryMaxDelay = 30.0, ?int $runTimeout = null)` - run timeout: sent as `timeout` (seconds) query of the run-start POST only; order: convert(..., runTimeout: ?int) > Config::$runTimeout > Config::$timeout (so a run cannot outlive the client wait); 0 = send nothing (Actor limit 600 s), negative = InvalidArgumentException; retries 429 (Retry-After as seconds or HTTP date), 5xx and connection failures with backoff; POST run start only on 429 or failed connection
-- Retry safety and time limit: the run-start POST is repeated only after a 429 or a connection failure that shows the request was never sent (cURL errors 5, 6, 7, 35, Guzzle 8 `ConnectTimeoutException`, or a non-timeout connection failure without a cURL code; on Guzzle 7 never after cURL error 28); `Retry-After` is honoured on 429 and 503 (above `retryMaxDelay` the error is thrown); 408 and other 4xx are never retried. In `convert()`, `Config::$timeout` covers the run start, the wait for the run and all retries (start(), getRun(), wait() with its own $timeout, results() with at least 30 s and abort() each get it separately, and only convert() ever aborts a run): a retry whose wait would pass it is skipped, each request timeout is cut to the time left plus 5 s, reading the results of a successful run keeps at least 30 s, and if polling fails because the time is used up the run is aborted best effort and the last request's error is thrown
-- Retry hook: the fourth `Client::__construct` argument `?Closure $onRetry` is called with a `RetryEvent` (`ImageConverter\DTO\RetryEvent`) before the wait of each retry; final readonly: `string $method`, `string $path` (IDs masked as `{id}`), `int $retry` (from 1), `int $maxRetries`, `float $delay`, `?int $status`, `?int $curlError`, `message(): string`; holds no token, query or body; what the callback throws is ignored. A `Retry-After` above `retryMaxDelay` is never clamped: the error is thrown at once.
-- `Client::download(ConvertedImage $image, int $maxBytes = Client::MAX_DOWNLOAD_BYTES): string` and `Client::save(ConvertedImage $image, string $path, bool $overwrite = false, int $maxBytes = Client::MAX_DOWNLOAD_BYTES): int` (bytes written) - fetch the file behind outputUrl; shortcuts: `ConvertedImage::download(?Client $client = null, int $maxBytes = ...)` and `ConvertedImage::save(string $path, ?Client $client = null, bool $overwrite = false, int $maxBytes = ...)`. outputUrl must be an https key-value store record URL on the Config::$baseUrl host, else ApiException without a request; the token goes to that host only (anonymous without a key); redirects are followed manually (https only, max 3, no token off that host); MAX_DOWNLOAD_BYTES = 256 MiB; size checked against outputBytes; save() writes atomically, needs an existing directory and never replaces a file without overwrite: true. Errors: InvalidArgumentException (no outputUrl, bad or existing path, maxBytes < 1), ApiException, RateLimitException, RuntimeException (write failure)
-- `Client::getOrCreateStore(string $name): string` - ID of your named key-value store, created when missing (POST /key-value-stores?name=); name 1-63 letters, digits, inner hyphens; named stores are kept until deleted
-- `Client::uploadFile(string $path, string $store, ?string $key = null, bool $overwrite = false, ?string $contentType = null): string` - PUTs a local file (1 byte to 25 MB) into a store (ID or `username~store-name`) and returns the record key for uploadKeys; default key = sanitized file name; key charset a-zA-Z0-9!-_.'(), max 256; content type from the extension, else application/octet-stream (only that or image types without +xml); a taken key is ApiException code 409 unless overwrite: true (HEAD then PUT, not atomic); redirects are never followed; nothing is deleted automatically
-- `uploadStore` (?string, ID of the upload store, max 200): last parameter of convert(), start() and convertMany() (after batchSize there); needs uploadKeys, wins over uploadStoreName, and is the Actor input that grants a run read access to the store (not verified with a live run); convertMany() sends it only with batches that hold upload keys
-- Helpers and DTOs:
-  - `Results` (final class, static methods only): inputCount(array $urls, array $uploadKeys = []): int (deduplicated, normalized count), missingIndexes(array $results, int $inputCount): list<int> (1-based indexes without a row), isComplete(array $results, int $inputCount): bool, unprocessed(array $results, array $urls = [], array $uploadKeys = []): array{urls, uploadKeys} (inputs without a row, original keys preserved; feed to a second convert() call), successCount(array $results): int, totalSourceBytes(array $results): int, totalOutputBytes(array $results): int, totalBytesSaved(array $results): int (successful rows only, unknown sizes count as 0, savings may be negative), formatBytes(int $bytes): string (steps of 1024, `812 B`, `9.4 KB`, `-1.5 MB`), successful(array $results): list<ConvertedImage>, failed(array $results): list<ConvertedImage>, byUrl(array $results, string $url): list<ConvertedImage> (URL rows only; both sides normalized like the Actor, then exact comparison, so scheme, case, trailing slash and query matter)
-  - `Run` (final readonly, JsonSerializable): id: string, status: RunStatus, defaultDatasetId: ?string, startedAt: ?string, finishedAt: ?string, statusMessage: ?string, actId: ?string; isFinished(), isSuccessful(), toArray() (Apify field names), fromArray(array) (needs id and a known status, other non-string fields become null)
-  - `ConvertedImage` (final readonly, `fromArray(array)`): index: int, source: string, sourceType: SourceType, status: ConversionStatus, outputUrl: ?string, outputKey: ?string, sourceFormat: ?string, outputFormat: ?string, sourceBytes: ?int, outputBytes: ?int, bytesSaved: ?int, savedPercent: ?float, sourceWidth: ?int, sourceHeight: ?int, outputWidth: ?int, outputHeight: ?int, error: ?string; serialization: implements JsonSerializable and toArray() in the Actor's camelCase shape, fromArray(toArray()) restores it; helpers isSuccessful(), isFailed(), isLarger(), wasResized(), download(), save(), getFilename(): ?string (outputKey when it is `<index>-<name>.<ext>` with an image extension, else null; safe as a file name, unique within one run only), getExtension(): ?string (lower case, no dot, null with getFilename())
-- Enums:
-  - `OutputFormat`: WebP ('webp'), Jpeg ('jpeg'), Png ('png'), Avif ('avif'), Original ('original'), Gif ('gif'), Tiff ('tiff'), Bmp ('bmp')
-  - `ConversionStatus`: Success, Failed
-  - `SourceType`: Url, Upload
-  - `RunStatus`: Ready, Running, Succeeded, Failed, Aborting, Aborted, TimingOut ('TIMING-OUT'), TimedOut ('TIMED-OUT'); isFinished(), isFailure()
-- Exceptions:
-  - `InvalidArgumentException`: no images, more than 1000, url >2048 chars, uploadKey >256 chars, uploadStoreName >63 chars, uploadStore empty, >200 chars or without uploadKeys, a file/store/key/content type uploadFile() refuses, an invalid getOrCreateStore() name, quality outside 1-100, maxWidth/maxHeight outside 0-16000, invalid backgroundColor, negative runTimeout (also thrown by the Config constructor), malformed run ID, negative wait() timeout
-  - `ImageConverter\Exception\ApiException`: failed request, malformed response, failed/aborted/timed-out run, run not finished within Config::$timeout (the run is aborted best-effort, message ends 'and was aborted' if that worked, property runId holds the run ID; for a failed run the message is 'Actor run ended with status X: <statusMessage>' when the run has a non-empty string statusMessage (control chars stripped, max 500 chars), property statusMessage holds the raw reason capped at 2000, null when absent), unmappable dataset item
-  - `ImageConverter\Exception\MissingApiKeyException` (extends ApiException): no API key set and no `APIFY_API_TOKEN`/`APIFY_TOKEN` in the environment
-  - `ImageConverter\Exception\RateLimitException` (extends ApiException): HTTP 429, property retryAfter (seconds)
-  - `ImageConverter\Exception\SpendingLimitException` (extends ApiException, final): HTTP 402 (monthly usage or spending limit reached), code 402, property errorType (Apify error type, null if unreadable), never retried; catch it before ApiException
-- Single bad images do not throw; they are returned with status Failed and an error message.
-- Invalid inputs: the Actor strips control and invisible characters and surrounding whitespace, skips blank entries and prepends https:// to URLs without http(s)://. One bad URL fails the whole run before any conversion (other scheme, no host or unparseable, port 0, credentials, literal local or private host, over 2048 characters after the prefix): ApiException 'Actor run ended with status FAILED: Invalid input: ...' (BatchException in convertMany()). An unopenable upload store fails the run too; download, DNS/redirect and file problems are failed rows
-- Output links: outputUrl is a record URL in the run's default (unnamed) key-value store. Under 'Restricted' general resource access the plain URL needs a token with access (download()/save() send it); a signed URL or 'Anyone with ID can read' needs none, so treat URLs as secrets; whether the Actor's URLs are signed is not verified. Retention: Apify's docs name 7 days for unnamed key-value stores, and elsewhere plan-dependent periods; download soon after the run
+- The Apify API token is set only with `Client::setApifyKey(string $apiKey): static`. There is no constructor argument and no `Config` property for it.
+- Without `setApifyKey()` the token is read lazily from `APIFY_API_TOKEN`, then `APIFY_TOKEN`. If both are unset or empty, `ImageConverter\Exception\MissingApiKeyException` is thrown on the first API call, before any HTTP request.
 
-## Limits
-- Free Apify plan: 5 runs in total, each converting the first 3 images (URLs plus upload keys); Console test runs have the same cap
-
-## Example
+## Minimal example
 ```php
 use ImageConverter\Client;
 use ImageConverter\OutputFormat;
 
 $client = (new Client())->setApifyKey(getenv('APIFY_API_TOKEN'));
+
 $images = $client->convert(['https://example.com/photo.png'], outputFormat: OutputFormat::WebP, quality: 80, maxWidth: 1600);
 
 foreach ($images as $image) {
     echo $image->isSuccessful() ? $image->outputUrl : $image->error, "\n";
 }
 ```
+
+## Client API
+- `Client::__construct(?Config $config = null, ?GuzzleHttp\ClientInterface $http = null, ?Closure $sleeper = null, ?Closure $onRetry = null)`
+  - `$sleeper` (`(Closure(float): void)|null`): Waits the given seconds between retries; replaced in tests.
+  - `$onRetry` (`(Closure(RetryEvent): void)|null`): Called before the wait of each retry, for logging. What it throws is ignored.
+- `Client::setApifyKey(string $apiKey): static` - Set the Apify API key. Without it, `APIFY_API_TOKEN` or `APIFY_TOKEN` from the environment is used.
+- `Client::convert(array $urls = [], OutputFormat $outputFormat = OutputFormat::WebP, int $quality = 80, ?int $maxWidth = null, ?int $maxHeight = null, ?bool $keepAspectRatio = null, ?bool $stripMetadata = null, ?string $backgroundColor = null, array $uploadKeys = [], ?string $uploadStoreName = null, ?int $runTimeout = null, ?string $uploadStore = null): list<ConvertedImage>` - Convert, compress and resize images and return one result per processed image.
+  - `$urls` (`list<string>`): Public http(s) image URLs, up to 25 MB each.
+  - `$outputFormat` (`OutputFormat`): Target format; `OutputFormat::Original` keeps each image's format.
+  - `$quality` (`int`): 1 (smallest file) to 100 (best quality).
+  - `$maxWidth` (`int|null`): Shrink wider images to this many pixels, 0 to 16000. Never enlarges.
+  - `$maxHeight` (`int|null`): Shrink taller images to this many pixels, 0 to 16000. Never enlarges.
+  - `$keepAspectRatio` (`bool|null`): Fit inside the maximum size without distortion (Actor default: true).
+  - `$stripMetadata` (`bool|null`): Remove camera data and GPS, convert to sRGB (Actor default: true).
+  - `$backgroundColor` (`string|null`): Hex color like `#ffffff` that fills transparency for JPEG and BMP.
+  - `$uploadKeys` (`list<string>`): Keys of files you uploaded to a key-value store.
+  - `$uploadStoreName` (`string|null`): Name of the store holding the uploaded files; null = default store.
+  - `$runTimeout` (`int|null`): Apify run time limit in seconds for this call, 0 = the Actor's own limit; null = `Config::$runTimeout`, which itself defaults to `Config::$timeout`.
+  - `$uploadStore` (`string|null`): ID of the store holding the uploaded files. Selecting a store this way is what gives the run read access to it; it needs `uploadKeys` and takes precedence over `uploadStoreName`.
+  - Throws: `InvalidArgumentException` When an argument is outside the limits the Actor accepts; `ApiException`; `RateLimitException`
+- `Client::convertMany(array $urls = [], OutputFormat $outputFormat = OutputFormat::WebP, int $quality = 80, ?int $maxWidth = null, ?int $maxHeight = null, ?bool $keepAspectRatio = null, ?bool $stripMetadata = null, ?string $backgroundColor = null, array $uploadKeys = [], ?string $uploadStoreName = null, ?int $runTimeout = null, int $batchSize = 1000, ?string $uploadStore = null): list<ConvertedImage>` - Like `convert()` for any number of images: they are split into batches of at most `$batchSize` (URLs and upload keys counted together), and each batch is a separate Actor run (billed on its own), run one after another.
+  - `$urls` (`array<int|string, string>`): Any number of URLs.
+  - `$uploadKeys` (`array<int|string, string>`): Any number of upload keys.
+  - `$batchSize` (`int`): Images per run, 1 to 1000.
+  - Throws: `InvalidArgumentException` when an argument is invalid; nothing was started; `MissingApiKeyException`; `BatchException` when a batch fails for any other reason; it holds the results of the earlier batches
+- `Client::start(array $urls = [], OutputFormat $outputFormat = OutputFormat::WebP, int $quality = 80, ?int $maxWidth = null, ?int $maxHeight = null, ?bool $keepAspectRatio = null, ?bool $stripMetadata = null, ?string $backgroundColor = null, array $uploadKeys = [], ?string $uploadStoreName = null, ?int $runTimeout = null, ?string $uploadStore = null): Run` - Start a conversion run and return at once; the run keeps going on Apify. Takes the arguments of `convert()`. Keep `$run->id`, then collect the rows with `wait()` and `results()`, in this or a later process.
+  - `$urls` (`list<string>`)
+  - `$uploadKeys` (`list<string>`)
+  - `$runTimeout` (`int|null`): Apify run time limit in seconds for this call, 0 = the Actor's own limit; null = `Config::$runTimeout`, which itself defaults to `Config::$timeout`.
+  - Throws: `InvalidArgumentException` When an argument is outside the limits the Actor accepts; `ApiException` `$runId` is set when the run was created but the response could not be fully read; `RateLimitException`; `SpendingLimitException`
+- `Client::abort(Run|string $run): Run` - Asks Apify to stop a run, for example one that is no longer needed. The run keeps its data. Does not check which Actor the run belongs to.
+  - `$run` (`Run|string`): The run or its ID, as found in `ApiException::$runId`.
+  - Returns: The run in its new state, usually ABORTING or ABORTED.
+  - Throws: `InvalidArgumentException` when the run ID is not a valid Apify ID; nothing was sent; `ApiException`; `RateLimitException`; `SpendingLimitException`
+- `Client::getRun(string $runId): Run` - Look a run of the configured Actor up once, without waiting for it. Any status is returned, none throws.
+  - Throws: `InvalidArgumentException` when the run ID is not a valid Apify ID; nothing was sent; `ApiException` when the run does not exist (code 404) or belongs to another Actor; `RateLimitException`; `SpendingLimitException`
+- `Client::wait(Run|string $run, ?int $timeout = null): Run` - Wait until a run has finished successfully. Accepts the run from `start()` or just its ID. Unlike `convert()`, it never aborts the run: when the time is up the run keeps going and you can wait again or call `abort()`.
+  - `$timeout` (`int|null`): Seconds to wait at most, 0 = check once; null = `Config::$timeout`.
+  - Returns: The run with status SUCCEEDED.
+  - Throws: `InvalidArgumentException` when the run ID is not a valid Apify ID or `$timeout` is negative; `ApiException` when the run ends as FAILED, ABORTED or TIMED-OUT, does not finish in time, does not exist or belongs to another Actor; `RateLimitException`; `SpendingLimitException`
+- `Client::results(Run|string $run): list<ConvertedImage>` - Read the rows of a successful run, like `convert()` returns them. Does not wait: call `wait()` first. A `Run` object is taken at its word, so pass the one `wait()` returned or the run ID, which is looked up again.
+  - Throws: `InvalidArgumentException` when the run ID is not a valid Apify ID; nothing was sent; `ApiException` when the run has not succeeded (unfinished, failed, aborted or timed out), does not exist or belongs to another Actor, or the dataset cannot be mapped; `RateLimitException`; `SpendingLimitException`
+- `Client::getOrCreateStore(string $name): string` - Get the ID of your key-value store with this name, creating it when there is none. Apify keeps named stores until you delete them. Pass the ID to `uploadFile()` and as `uploadStore` to `convert()`.
+  - `$name` (`string`): 1 to 63 letters, digits and hyphens, no hyphen at either end.
+  - Throws: `InvalidArgumentException` when the name is invalid; nothing was sent; `ApiException`; `RateLimitException`; `SpendingLimitException`
+- `Client::uploadFile(string $path, string $store, ?string $key = null, bool $overwrite = false, ?string $contentType = null): string` - Upload a local image into a key-value store, to convert it with `uploadKeys`. Redirects are never followed.
+  - `$path` (`string`): A local file of 1 byte to 25 MB.
+  - `$store` (`string`): A store ID, or `username~store-name` (`~store-name` for your own).
+  - `$key` (`string|null`): Up to 256 characters of `a-zA-Z0-9!-_.'()`; null = the file name, with other characters replaced by `-`.
+  - `$contentType` (`string|null`): `application/octet-stream` or an image type; null = from the file extension.
+  - Returns: The record key, for `uploadKeys`.
+  - Throws: `InvalidArgumentException` when the file, store, key or content type is not allowed; nothing was sent; `ApiException` when a request fails, or with code 409 when the key is taken; `RateLimitException`; `SpendingLimitException`
+- `Client::download(ConvertedImage $image, int $maxBytes = 268435456): string` - Download the converted file of a result into memory. See `save()` for large files and for the rules.
+  - `$maxBytes` (`int`): Larger files are refused.
+  - Returns: The file content.
+  - Throws: `InvalidArgumentException` when the result has no file or `$maxBytes` is below 1; nothing was sent; `ApiException` when `outputUrl` is not allowed or the download fails; `RateLimitException`; `RuntimeException` when the data cannot be buffered
+- `Client::save(ConvertedImage $image, string $path, bool $overwrite = false, int $maxBytes = 268435456): int` - Stream the converted file of a result to a local file. The file appears only when it is complete.
+  - `$path` (`string`): A local file path in an existing directory. Never build it from untrusted values.
+  - `$overwrite` (`bool`): False refuses to replace an existing file.
+  - `$maxBytes` (`int`): Larger files are refused.
+  - Returns: The number of bytes written.
+  - Throws: `InvalidArgumentException` when the result has no file, `$maxBytes` is below 1 or the path is unusable or taken; nothing was sent; `ApiException` when `outputUrl` is not allowed or the download fails; `RateLimitException`; `RuntimeException` when the file cannot be written
+- `Results::inputCount(array $urls, array $uploadKeys = []): int` (static) - Number of images the Actor sees for these inputs: URLs first, then upload keys, normalized and deduplicated.
+  - `$urls` (`list<string>`)
+  - `$uploadKeys` (`list<string>`)
+- `Results::missingIndexes(array $results, int $inputCount): list<int>` (static) - Indexes (1-based, in the Actor's deduplicated order) from 1 to `$inputCount` that have no result row.
+  - `$results` (`list<ConvertedImage>`)
+  - `$inputCount` (`int`): Deduplicated input count, see `inputCount()`.
+- `Results::isComplete(array $results, int $inputCount): bool` (static) - True when every image of the deduplicated input has a result row (an empty input is complete).
+  - `$results` (`list<ConvertedImage>`)
+- `Results::unprocessed(array $results, array $urls = [], array $uploadKeys = []): array{urls: array<int, string>, uploadKeys: array<int, string>}` (static) - Inputs without a result row, in input order with their original array keys, ready for a second `convert()` call: `convert($rest['urls'], uploadKeys: $rest['uploadKeys'])`. Inputs are matched by their normalized value, so duplicates of a processed image count as processed; a repeated unprocessed input is returned once.
+  - `$results` (`list<ConvertedImage>`)
+  - `$urls` (`list<string>`)
+  - `$uploadKeys` (`list<string>`)
+- `Results::successful(array $results): list<ConvertedImage>` (static) - The successfully converted rows, in their order.
+  - `$results` (`list<ConvertedImage>`)
+- `Results::failed(array $results): list<ConvertedImage>` (static) - The failed rows, in their order. Images without any row are not here, see `unprocessed()`.
+  - `$results` (`list<ConvertedImage>`)
+- `Results::byUrl(array $results, string $url): list<ConvertedImage>` (static) - The rows of an image URL, successful or not. Both sides are normalized the way the Actor does it (control characters and surrounding whitespace stripped, a URL without `http://` or `https://` gets `https://`) and then compared exactly: case, trailing slashes, percent-encoding and query order matter. Rows of uploaded files never match. One run has at most one row per URL; lists merged from several calls can hold more.
+  - `$results` (`list<ConvertedImage>`)
+- `Results::successCount(array $results): int` (static) - Number of successfully converted images.
+  - `$results` (`list<ConvertedImage>`)
+- `Results::totalSourceBytes(array $results): int` (static) - Original size in bytes of all successfully converted images; unknown sizes count as 0.
+  - `$results` (`list<ConvertedImage>`)
+- `Results::totalOutputBytes(array $results): int` (static) - New size in bytes of all successfully converted images; unknown sizes count as 0.
+  - `$results` (`list<ConvertedImage>`)
+- `Results::totalBytesSaved(array $results): int` (static) - Bytes saved over all successfully converted images; negative when the new files are larger in total.
+  - `$results` (`list<ConvertedImage>`)
+- `Results::formatBytes(int $bytes): string` (static) - A byte count for people, in steps of 1024 as in the Actor's status message: `812 B`, `9.4 KB`, `-1.5 MB`, `2.0 GB`. A negative value, such as the savings of a file that grew, keeps its sign.
+- `convert()` takes 1 to 1000 images in total from `$urls` and `$uploadKeys` in one run; `convertMany()` takes any number and runs one billed run per batch. `start()` takes the arguments of `convert()`; every start is a separately billed run. After an error other than a 429 a run may exist (`ApiException::$runId` is set when the response named it): check before starting again.
+- `convertMany()` deduplicates the whole input first (as a run does; URLs and upload keys separately) and validates every argument before the first run; empty or all-blank input returns `[]` without a request or API key. Batches run one after another, each a separately billed run, and `timeout` and the run timeout apply per batch. `index` counts in the deduplicated whole input, so the `Results` helpers work on it; `outputKey` is not rewritten (keys can repeat across batches) and each run has its own key-value store, so use `outputUrl`. A batch with fewer rows than images stops the call without an exception: check `Results::unprocessed()`. No batch is ever run again.
+- `download()` and `save()` (also on `ConvertedImage`) fetch the file behind `outputUrl`, which must be an https key-value store record URL on the host of `Config::$baseUrl`, else `ApiException` without a request. The token is sent to that host only (the download is anonymous without a key); at most 3 redirects are followed, https only. The default `$maxBytes` is `Client::MAX_DOWNLOAD_BYTES` (256 MiB); the size is checked against `outputBytes`. `save()` writes atomically, needs an existing directory and replaces a file only with `$overwrite`. They throw `InvalidArgumentException` (no `outputUrl`, bad or taken path, `$maxBytes` below 1), `ApiException`, `RateLimitException` or `RuntimeException` (write failure).
+- A run of 1000 images may not finish within the default `timeout` of 600 s: unstarted images then come back as failed `time_limit` rows, or the client wait expires first, the run is aborted and `ApiException` (`BatchException` in `convertMany()`) is thrown without that run's rows. Raise `timeout` or lower `$batchSize`.
+- Local files: `getOrCreateStore()` returns the ID of your named key-value store (Apify keeps named stores until you delete them), `uploadFile()` puts a file of 1 byte to 25 MB into it and returns the record key. Pass the key in `$uploadKeys` and the store ID as `$uploadStore`: selecting the store this way is the Actor input that gives the run read access (not verified with a live run). `$uploadStore` (1 to 200 characters) needs `$uploadKeys` and wins over `$uploadStoreName`; it is the last parameter of `convert()`, `start()` and `convertMany()`, and `convertMany()` sends it only with batches that hold upload keys. `uploadFile()` never replaces a record unless `$overwrite` is true (`ApiException` code 409; the check and the upload are two requests), never follows redirects and deletes nothing.
+- Invalid inputs: the Actor strips control and invisible characters and surrounding whitespace, skips blank entries and prepends `https://` to URLs without a scheme. One bad URL (another scheme, no host or unparseable, port 0, credentials, a literal local or private host, over 2048 characters after the prefix) fails the whole run before any conversion: `ApiException` `Actor run ended with status FAILED: Invalid input: ...` (`BatchException` in `convertMany()`). A store that cannot be opened fails the run too; download, DNS, redirect and file problems are failed rows.
+- Output links: `outputUrl` is a record URL in the run's default (unnamed) key-value store. Under restricted general resource access the plain URL needs a token with access (`download()` and `save()` send it), while a signed URL or "Anyone with ID can read" needs none, so treat the URLs as secrets. Apify keeps unnamed stores only for a limited, plan-dependent time: download soon after the run.
+- Fewer rows than inputs come back on the free plan (first 3 images), with duplicate inputs, at the spending limit or after a shutdown. `index` is 1-based in the deduplicated list (URLs first, then upload keys); a `time_limit` error row counts as processed. Pass `Results::unprocessed()` to a second call.
+- Validated before any request (`InvalidArgumentException`): URL at most 2048 characters, upload key at most 256, store name at most 63, quality 1 to 100, maxWidth and maxHeight 0 to 16000 (never enlarges), `$backgroundColor` a color such as `#ffffff`, negative runTimeout, `$uploadStore` empty, over 200 characters or without `$uploadKeys`, malformed run ID, negative `wait()` timeout.
+- `wait()` keeps polling on `ABORTING` and `TIMING-OUT` and never aborts. `results()` does not refetch a `Run` object that has `actId`, so pass the one from `wait()` or the ID. Run IDs must match `[A-Za-z0-9]{1,64}`; an unknown ID gives `ApiException` with code 404. `getRun()`, `wait()` and `results()` reject runs of another Actor (may need one `GET /acts/{actorId}` per client); `abort()` does not check the owner.
+
+## Input mapping
+| PHP argument | Actor input key | Sent when |
+|---|---|---|
+| `$urls` | `urls` | non-empty |
+| `$outputFormat` | `outputFormat` (enum value) | always |
+| `$quality` | `quality` | always |
+| `$maxWidth`, `$maxHeight` | `maxWidth`, `maxHeight` | not null |
+| `$keepAspectRatio`, `$stripMetadata` | `keepAspectRatio`, `stripMetadata` | not null (the Actor default is true for both) |
+| `$backgroundColor` | `backgroundColor` | not null |
+| `$uploadKeys`, `$uploadStoreName` | `uploadKeys`, `uploadStoreName` | non-empty / not null |
+| `$uploadStore` | `uploadStore` | not null (`convertMany()`: only with batches that hold upload keys) |
+| `$runTimeout` | not an input key: `timeout` query (seconds) of the run start | resolved value above 0 |
+
+## Result objects
+- `ConvertedImage` (final readonly, JsonSerializable)
+  - Properties: `index: int`, `source: string`, `sourceType: SourceType`, `status: ConversionStatus`, `outputUrl: ?string`, `outputKey: ?string`, `sourceFormat: ?string`, `outputFormat: ?string`, `sourceBytes: ?int`, `outputBytes: ?int`, `bytesSaved: ?int`, `savedPercent: ?float`, `sourceWidth: ?int`, `sourceHeight: ?int`, `outputWidth: ?int`, `outputHeight: ?int`, `error: ?string`
+  - Methods: `static fromArray(array $data): ConvertedImage`, `isSuccessful(): bool`, `isFailed(): bool`
+  - `getFilename(): ?string` - The file name of the converted file, taken from `outputKey` (`<index>-<name>.<ext>`) and safe to append to a directory. Null when there is no key or the key has any other form: it is rejected, never rewritten. Names are unique within one run only.
+  - `getExtension(): ?string` - The lower-case extension of `getFilename()` without the dot, e.g. `webp` or `jpg`; null when that is null.
+  - `download(?Client $client = null, int $maxBytes = 268435456): string` - Download the converted file into memory. Short for `Client::download()`.
+  - `save(string $path, ?Client $client = null, bool $overwrite = false, int $maxBytes = 268435456): int` - Save the converted file to `$path`. Short for `Client::save()`, which documents the rules.
+  - `toArray(): array<string, mixed>` - The Actor's dataset item shape (camelCase keys), so fromArray(toArray()) restores an equal object.
+  - `isLarger(): bool` - True when the converted file is larger than the original.
+  - `wasResized(): bool` - True when the pixel dimensions changed. False when they are unknown.
+- `RetryEvent` (final readonly) - A failed API request the client is about to repeat, passed to the `$onRetry` callback of the `Client`. It is safe to log: it holds no token, query, request or response body, and the IDs in the path are masked.
+  - Properties: `method: string`, `path: string`, `retry: int`, `maxRetries: int`, `delay: float`, `status: int|null`, `curlError: int|null`
+    - `method`: HTTP method.
+    - `path`: API path with IDs masked, such as `/actor-runs/{id}`.
+    - `retry`: Number of the coming retry, starting at 1.
+    - `maxRetries`: The most retries of this request.
+    - `delay`: Seconds the client waits before this retry.
+    - `status`: HTTP status of the failed request; null without an HTTP error response.
+    - `curlError`: cURL error number of a failure without an HTTP status, when known.
+  - `message(): string` - One log line, such as `Retry 1/3 of GET /actor-runs/{id} in 1.0 s after HTTP 503`.
+- `Run` (final readonly, JsonSerializable) - Handle of an Apify run: keep `$id` to look the run up or collect its results later.
+  - Properties: `id: string`, `status: RunStatus`, `defaultDatasetId: ?string`, `startedAt: ?string`, `finishedAt: ?string`, `statusMessage: ?string`, `actId: string|null`
+    - `actId`: Apify's internal ID of the Actor the run belongs to.
+  - Methods: `isFinished(): bool`, `isSuccessful(): bool`
+  - `static fromArray(array $data): Run` - Only `id` and `status` are required; any other field that is missing or not a string becomes null, so odd metadata never costs the caller the handle of a run that exists.
+  - `toArray(): array<string, mixed>` - Apify's field names, so the result can be passed back to `fromArray()`.
+- `ConvertedImage::toArray()` uses the Actor's camelCase dataset field names and `fromArray(toArray())` restores the object.
+- A bad image does not throw: its row has status `Failed`, `error` set and no output. Always check `isFailed()` per row.
+
+## Enums
+- `ConversionStatus`: Success ('success'), Failed ('failed')
+- `OutputFormat`: WebP ('webp'), Jpeg ('jpeg'), Png ('png'), Avif ('avif'), Original ('original'), Gif ('gif'), Tiff ('tiff'), Bmp ('bmp')
+- `RunStatus`: Ready ('READY'), Running ('RUNNING'), Succeeded ('SUCCEEDED'), Failed ('FAILED'), Aborting ('ABORTING'), Aborted ('ABORTED'), TimingOut ('TIMING-OUT'), TimedOut ('TIMED-OUT')
+  - Methods: `isFinished(): bool`
+  - `isFailure(): bool` - Finished without success: failed, aborted or timed out.
+- `SourceType`: Url ('url'), Upload ('upload')
+- `Enum::tryFrom()` returns null for unknown values.
+
+## Config, timeouts and retries
+- `Config(string $actorId = 'bite-sized-insights/bulk-image-converter-compressor-and-resizer', string $baseUrl = 'https://api.apify.com/v2', int $timeout = 600, int $requestTimeout = 90, int $maxRetries = 3, float $retryBaseDelay = 1.0, float $retryMaxDelay = 30.0, ?int $runTimeout = null)`
+
+| Property | Type | Default | Meaning |
+|---|---|---|---|
+| `actorId` | `string` | `'bite-sized-insights/bulk-image-converter-compressor-and-resizer'` |  |
+| `baseUrl` | `string` | `'https://api.apify.com/v2'` |  |
+| `timeout` | `int` | `600` | Maximum seconds to wait for a run to finish. Covers the run start, polling and retries. |
+| `requestTimeout` | `int` | `90` | Timeout in seconds of a single HTTP request. |
+| `maxRetries` | `int` | `3` | How often a failed request is repeated (0 turns retrying off). Rate limits (429), server errors (5xx) and connection failures are retried; see the README for the exact rules. |
+| `retryBaseDelay` | `float` | `1.0` | Seconds before the first retry; doubles with each further retry, with jitter. |
+| `retryMaxDelay` | `float` | `30.0` | Longest wait before a retry. A `Retry-After` above this is not waited out. |
+| `runTimeout` | `?int` | `null` | Apify's own time limit of the run in seconds, sent as the `timeout` query of the run start. Null = use `$timeout`, so a run cannot outlive the client's wait. 0 = send nothing and keep the Actor's own limit. Overridable per `convert()` call. |
+- `timeout` bounds one `convert()` call (run start, wait and retries). `start()`, `getRun()`, `wait()` (its `$timeout` if given), `results()` (at least 30 s) and `abort()` each get it on their own. `requestTimeout` limits one HTTP request.
+- Run time limit (`timeout` query of the run start only): `$runTimeout` argument, else `Config::$runTimeout`, else `Config::$timeout`; 0 sends nothing (the Actor's own limit).
+- Retried up to `maxRetries` times (0 turns retrying off): 429, 5xx and connection failures. Wait = `min(retryMaxDelay, retryBaseDelay * 2^attempt)` with 50 to 100 percent jitter, never shorter than `Retry-After` (seconds or HTTP date; honoured on 429 and 503). A `Retry-After` above `retryMaxDelay` is not waited out: the error is thrown at once. 402, 408 and other 4xx are never retried.
+- A POST (run start, `abort()`, `getOrCreateStore()`) is repeated only after a 429 or a connection failure that shows the request was never sent (cURL errors 5, 6, 7, 35, Guzzle 8 `ConnectTimeoutException`, or a non-timeout connection failure without a cURL code; on Guzzle 7 never after cURL error 28), because the run may already exist and would be billed twice.
+- A retry whose wait would pass the deadline is skipped and each request timeout is cut to the time left plus 5 s; reading the results of a successful run keeps at least 30 s. When the time of `convert()` runs out it aborts the run (best effort); `wait()` never does.
+
+## Errors
+- `ImageConverter\Exception\ApiException` (extends `Exception`) - properties: `runId: string|null`, `statusMessage: string|null`
+  - `BatchException` - properties: `results: list<ConvertedImage>`, `batch: int`, `batchCount: int`, `failed: array{urls: array<int|string, string>, uploadKeys: array<int|string, string>}`, `pending: array{urls: array<int|string, string>, uploadKeys: array<int|string, string>}`. A batch of `Client::convertMany()` failed. Every batch is a separate, billed run, so this exception keeps the results of the batches that completed before. The original error is `getPrevious()`; `getCode()`, `$runId` and `$statusMessage` come from the failed batch. No further batch is started and nothing is repeated.
+  - `MissingApiKeyException`
+  - `RateLimitException` - properties: `retryAfter: int`
+  - `SpendingLimitException` - properties: `errorType: string|null`. HTTP 402: the Apify account reached its monthly usage or spending limit. Never retried.
+- `InvalidArgumentException`: argument outside the limits, a malformed run ID, or a file, store, key or content type that `uploadFile()` or `getOrCreateStore()` refuses; thrown before any request, fix the input.
+- `ApiException`: failed request (status in `getCode()`), malformed response, run FAILED, ABORTED or TIMED-OUT (message `Actor run ended with status X: <statusMessage>` when the run has one, control characters stripped, capped at 500 characters in the message and 2000 in `$statusMessage`), run not finished in time (the message ends with "and was aborted" if `convert()` could abort it), missing dataset ID, unmappable dataset item (the message names its index). `$runId` is set when known.
+- `BatchException`: any error in a batch of `convertMany()` (except `MissingApiKeyException` before the first run); `getPrevious()` is the cause. Keep its `results`. The failed run may have converted and billed images and may still be running: before converting `failed` again, read it with `wait($e->runId)` and `results($e->runId)`, which start no run (their `index` counts within that batch: match by `source`).
+- `MissingApiKeyException`: no token configured.
+- `RateLimitException`: HTTP 429 after the retries, or `Retry-After` above `retryMaxDelay`; `$e->retryAfter` is the header in seconds, else 60.
+- `SpendingLimitException`: HTTP 402, never retried, code 402, `$errorType` is Apify's error type (null if unreadable). Catch it before `ApiException`.
+
+```php
+use ImageConverter\Exception\ApiException;
+use ImageConverter\Exception\RateLimitException;
+
+try {
+    $images = $client->convert($urls);
+} catch (RateLimitException $e) {
+    sleep($e->retryAfter); // then repeat only if no run was started
+} catch (ApiException $e) {
+    error_log("{$e->runId}: {$e->getMessage()}");
+}
+```
+
+## Rules for agents
+- Do pass the token with `setApifyKey()` or the environment; never put it in `Config` or a constructor argument.
+- Do check `isFailed()` / `error` on every returned row; partial success is normal.
+- Do use named arguments for the optional parameters.
+- Do keep one `convert()` call at 1000 images or fewer, or use `convertMany()`.
+- Do inject a Guzzle `MockHandler` client and a no-op `$sleeper` in tests.
+- Don't wrap `convert()` in your own retry loop: the client already retries what is safe, and every new call bills a new run.
+- Don't call `start()` again after an error without checking whether a run was already created.
+- Don't send an image URL that is not publicly reachable; upload private or local files with `uploadFile()` and use `$uploadKeys`.
+
+## Limits
+- Up to 1000 images per run, 25 MB and 50 megapixels per source image.
+- Free Apify plan: 5 runs in total, each converting the first 3 images (URLs plus upload keys); Console test runs have the same cap.
+
+## Optional
+- [README](https://github.com/bitesizedinsights/bulk-image-converter-compressor-php/blob/master/README.md): usage and examples
+- [Examples](https://github.com/bitesizedinsights/bulk-image-converter-compressor-php/tree/master/examples): runnable scripts
+- [Actor](https://apify.com/bite-sized-insights/bulk-image-converter-compressor-and-resizer): the underlying Apify Actor
+- [Packagist](https://packagist.org/packages/bitesizedinsights/bulk-image-converter-compressor)
+- [Changelog](https://github.com/bitesizedinsights/bulk-image-converter-compressor-php/blob/master/CHANGELOG.md)
