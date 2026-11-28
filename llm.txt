@@ -5,11 +5,13 @@
 Use it to convert, compress or resize public image URLs or files uploaded to a key-value store. `convert()` blocks until the run is done; `start()`, `wait()` and `results()` split it. Local files are uploaded with `uploadFile()` first; results are download URLs and key-value store keys, which `download()` and `save()` fetch.
 
 ## Quick facts
+<!-- llm:generated facts -->
 - Package: `bitesizedinsights/bulk-image-converter-compressor`
 - Install: `composer require bitesizedinsights/bulk-image-converter-compressor`
 - Requires: PHP ^8.3, `guzzlehttp/guzzle` ^7.0 || ^8.0
 - Namespace: `ImageConverter`, entry class `ImageConverter\Client`
 - Actor: `bite-sized-insights/bulk-image-converter-compressor-and-resizer` (https://apify.com/bite-sized-insights/bulk-image-converter-compressor-and-resizer)
+<!-- llm:end facts -->
 
 ## Install and authenticate
 ```bash
@@ -34,6 +36,7 @@ foreach ($images as $image) {
 ```
 
 ## Client API
+<!-- llm:generated api -->
 - `Client::__construct(?Config $config = null, ?GuzzleHttp\ClientInterface $http = null, ?Closure $sleeper = null, ?Closure $onRetry = null)`
   - `$sleeper` (`(Closure(float): void)|null`): Waits the given seconds between retries; replaced in tests.
   - `$onRetry` (`(Closure(RetryEvent): void)|null`): Called before the wait of each retry, for logging. What it throws is ignored.
@@ -121,6 +124,7 @@ foreach ($images as $image) {
 - `Results::totalBytesSaved(array $results): int` (static) - Bytes saved over all successfully converted images; negative when the new files are larger in total.
   - `$results` (`list<ConvertedImage>`)
 - `Results::formatBytes(int $bytes): string` (static) - A byte count for people, in steps of 1024 as in the Actor's status message: `812 B`, `9.4 KB`, `-1.5 MB`, `2.0 GB`. A negative value, such as the savings of a file that grew, keeps its sign.
+<!-- llm:end api -->
 - `convert()` takes 1 to 1000 images in total from `$urls` and `$uploadKeys` in one run; `convertMany()` takes any number and runs one billed run per batch. `start()` takes the arguments of `convert()`; every start is a separately billed run. After an error other than a 429 a run may exist (`ApiException::$runId` is set when the response named it): check before starting again.
 - `convertMany()` deduplicates the whole input first (as a run does; URLs and upload keys separately) and validates every argument before the first run; empty or all-blank input returns `[]` without a request or API key. Batches run one after another, each a separately billed run, and `timeout` and the run timeout apply per batch. `index` counts in the deduplicated whole input, so the `Results` helpers work on it; `outputKey` is not rewritten (keys can repeat across batches) and each run has its own key-value store, so use `outputUrl`. A batch with fewer rows than images stops the call without an exception: check `Results::unprocessed()`. No batch is ever run again.
 - `download()` and `save()` (also on `ConvertedImage`) fetch the file behind `outputUrl`, which must be an https key-value store record URL on the host of `Config::$baseUrl`, else `ApiException` without a request. The token is sent to that host only (the download is anonymous without a key); at most 3 redirects are followed, https only. The default `$maxBytes` is `Client::MAX_DOWNLOAD_BYTES` (256 MiB); the size is checked against `outputBytes`. `save()` writes atomically, needs an existing directory and replaces a file only with `$overwrite`. They throw `InvalidArgumentException` (no `outputUrl`, bad or taken path, `$maxBytes` below 1), `ApiException`, `RateLimitException` or `RuntimeException` (write failure).
@@ -146,6 +150,7 @@ foreach ($images as $image) {
 | `$runTimeout` | not an input key: `timeout` query (seconds) of the run start | resolved value above 0 |
 
 ## Result objects
+<!-- llm:generated dto -->
 - `ConvertedImage` (final readonly, JsonSerializable)
   - Properties: `index: int`, `source: string`, `sourceType: SourceType`, `status: ConversionStatus`, `outputUrl: ?string`, `outputKey: ?string`, `sourceFormat: ?string`, `outputFormat: ?string`, `sourceBytes: ?int`, `outputBytes: ?int`, `bytesSaved: ?int`, `savedPercent: ?float`, `sourceWidth: ?int`, `sourceHeight: ?int`, `outputWidth: ?int`, `outputHeight: ?int`, `error: ?string`
   - Methods: `static fromArray(array $data): ConvertedImage`, `isSuccessful(): bool`, `isFailed(): bool`
@@ -172,19 +177,23 @@ foreach ($images as $image) {
   - Methods: `isFinished(): bool`, `isSuccessful(): bool`
   - `static fromArray(array $data): Run` - Only `id` and `status` are required; any other field that is missing or not a string becomes null, so odd metadata never costs the caller the handle of a run that exists.
   - `toArray(): array<string, mixed>` - Apify's field names, so the result can be passed back to `fromArray()`.
+<!-- llm:end dto -->
 - `ConvertedImage::toArray()` uses the Actor's camelCase dataset field names and `fromArray(toArray())` restores the object.
 - A bad image does not throw: its row has status `Failed`, `error` set and no output. Always check `isFailed()` per row.
 
 ## Enums
+<!-- llm:generated enums -->
 - `ConversionStatus`: Success ('success'), Failed ('failed')
 - `OutputFormat`: WebP ('webp'), Jpeg ('jpeg'), Png ('png'), Avif ('avif'), Original ('original'), Gif ('gif'), Tiff ('tiff'), Bmp ('bmp')
 - `RunStatus`: Ready ('READY'), Running ('RUNNING'), Succeeded ('SUCCEEDED'), Failed ('FAILED'), Aborting ('ABORTING'), Aborted ('ABORTED'), TimingOut ('TIMING-OUT'), TimedOut ('TIMED-OUT')
   - Methods: `isFinished(): bool`
   - `isFailure(): bool` - Finished without success: failed, aborted or timed out.
 - `SourceType`: Url ('url'), Upload ('upload')
+<!-- llm:end enums -->
 - `Enum::tryFrom()` returns null for unknown values.
 
 ## Config, timeouts and retries
+<!-- llm:generated config -->
 - `Config(string $actorId = 'bite-sized-insights/bulk-image-converter-compressor-and-resizer', string $baseUrl = 'https://api.apify.com/v2', int $timeout = 600, int $requestTimeout = 90, int $maxRetries = 3, float $retryBaseDelay = 1.0, float $retryMaxDelay = 30.0, ?int $runTimeout = null)`
 
 | Property | Type | Default | Meaning |
@@ -197,6 +206,7 @@ foreach ($images as $image) {
 | `retryBaseDelay` | `float` | `1.0` | Seconds before the first retry; doubles with each further retry, with jitter. |
 | `retryMaxDelay` | `float` | `30.0` | Longest wait before a retry. A `Retry-After` above this is not waited out. |
 | `runTimeout` | `?int` | `null` | Apify's own time limit of the run in seconds, sent as the `timeout` query of the run start. Null = use `$timeout`, so a run cannot outlive the client's wait. 0 = send nothing and keep the Actor's own limit. Overridable per `convert()` call. |
+<!-- llm:end config -->
 - `timeout` bounds one `convert()` call (run start, wait and retries). `start()`, `getRun()`, `wait()` (its `$timeout` if given), `results()` (at least 30 s) and `abort()` each get it on their own. `requestTimeout` limits one HTTP request.
 - Run time limit (`timeout` query of the run start only): `$runTimeout` argument, else `Config::$runTimeout`, else `Config::$timeout`; 0 sends nothing (the Actor's own limit).
 - Retried up to `maxRetries` times (0 turns retrying off): 429, 5xx and connection failures. Wait = `min(retryMaxDelay, retryBaseDelay * 2^attempt)` with 50 to 100 percent jitter, never shorter than `Retry-After` (seconds or HTTP date; honoured on 429 and 503). A `Retry-After` above `retryMaxDelay` is not waited out: the error is thrown at once. 402, 408 and other 4xx are never retried.
@@ -204,11 +214,13 @@ foreach ($images as $image) {
 - A retry whose wait would pass the deadline is skipped and each request timeout is cut to the time left plus 5 s; reading the results of a successful run keeps at least 30 s. When the time of `convert()` runs out it aborts the run (best effort); `wait()` never does.
 
 ## Errors
+<!-- llm:generated errors -->
 - `ImageConverter\Exception\ApiException` (extends `Exception`) - properties: `runId: string|null`, `statusMessage: string|null`
   - `BatchException` - properties: `results: list<ConvertedImage>`, `batch: int`, `batchCount: int`, `failed: array{urls: array<int|string, string>, uploadKeys: array<int|string, string>}`, `pending: array{urls: array<int|string, string>, uploadKeys: array<int|string, string>}`. A batch of `Client::convertMany()` failed. Every batch is a separate, billed run, so this exception keeps the results of the batches that completed before. The original error is `getPrevious()`; `getCode()`, `$runId` and `$statusMessage` come from the failed batch. No further batch is started and nothing is repeated.
   - `MissingApiKeyException`
   - `RateLimitException` - properties: `retryAfter: int`
   - `SpendingLimitException` - properties: `errorType: string|null`. HTTP 402: the Apify account reached its monthly usage or spending limit. Never retried.
+<!-- llm:end errors -->
 - `InvalidArgumentException`: argument outside the limits, a malformed run ID, or a file, store, key or content type that `uploadFile()` or `getOrCreateStore()` refuses; thrown before any request, fix the input.
 - `ApiException`: failed request (status in `getCode()`), malformed response, run FAILED, ABORTED or TIMED-OUT (message `Actor run ended with status X: <statusMessage>` when the run has one, control characters stripped, capped at 500 characters in the message and 2000 in `$statusMessage`), run not finished in time (the message ends with "and was aborted" if `convert()` could abort it), missing dataset ID, unmappable dataset item (the message names its index). `$runId` is set when known.
 - `BatchException`: any error in a batch of `convertMany()` (except `MissingApiKeyException` before the first run); `getPrevious()` is the cause. Keep its `results`. The failed run may have converted and billed images and may still be running: before converting `failed` again, read it with `wait($e->runId)` and `results($e->runId)`, which start no run (their `index` counts within that batch: match by `source`).

@@ -53,10 +53,13 @@
         "cs": "pint --test",
         "cs:fix": "pint",
         "analyse": "phpstan analyse --memory-limit=1G",
+        "llm": "php scripts/llm.php",
+        "llm:check": "php scripts/llm.php --check",
         "check": [
             "@cs",
             "@analyse",
-            "@test"
+            "@test",
+            "@llm:check"
         ]
     },
     "config": {
