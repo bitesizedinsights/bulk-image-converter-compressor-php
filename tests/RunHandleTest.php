@@ -465,7 +465,7 @@ test('start, wait and results give what convert gives', function () {
     expect($steps)->toEqual($client->convert(['https://example.com/a.png']))
         ->and($steps)->toHaveCount(2)
         ->and(sentRequests($history)[2])->toBe('GET /v2/datasets/ds1/items')
-        ->and($history[2]['request']->getUri()->getQuery())->toBe('format=json');
+        ->and($history[2]['request']->getUri()->getQuery())->toBe('format=json&offset=0&limit=2000');
 });
 
 test('results can be collected later by run ID with a new client', function () {

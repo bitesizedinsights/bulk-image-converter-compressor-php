@@ -37,6 +37,9 @@ final class Client
 
     private const MAX_DIMENSION = 16000;
 
+    /** Rows per dataset request; more than `MAX_IMAGES`, so the rows of one run fit into a single, not full page. */
+    private const DATASET_PAGE_SIZE = 2000;
+
     private const FAILED_STATUSES = ['FAILED', 'ABORTED', 'TIMED-OUT'];
 
     private const RUNNING_STATUSES = ['READY', 'RUNNING'];
@@ -1147,32 +1150,55 @@ final class Client
     }
 
     /**
+     * Reads the whole dataset page by page. `offset` counts stored items and moves on by the page size, whatever a
+     * page returns: Apify may return fewer items than `limit` when it filters some. A full page is always followed
+     * by another request, because the total can lag behind the items; a shorter or empty page ends the reading
+     * unless `X-Apify-Pagination-Total` lies beyond it. Rows are all or nothing: any failure throws.
+     *
      * @return list<ConvertedImage>
      */
     private function fetchImages(string $datasetId, float $deadline): array
     {
-        $items = $this->request(
-            'GET',
-            '/datasets/'.rawurlencode($datasetId).'/items',
-            ['query' => ['format' => 'json']],
-            deadline: $deadline,
-        );
-
+        $path = '/datasets/'.rawurlencode($datasetId).'/items';
         $images = [];
 
-        foreach (array_values($items) as $index => $item) {
-            try {
-                if (! is_array($item)) {
-                    throw new InvalidArgumentException('Item must be an object');
-                }
+        for ($offset = 0; ; $offset += self::DATASET_PAGE_SIZE) {
+            // The deadline only shortens a request's timeout, so it must also stop further pages.
+            if ($offset > 0 && microtime(true) >= $deadline) {
+                throw new ApiException("Reading the results did not finish in time (stopped at offset {$offset})");
+            }
 
-                $images[] = ConvertedImage::fromArray($item);
-            } catch (InvalidArgumentException $e) {
-                throw new ApiException("Invalid dataset item at index {$index}: ".$e->getMessage(), 0, $e);
+            $response = null;
+            $items = array_values($this->request(
+                'GET',
+                $path,
+                ['query' => ['format' => 'json', 'offset' => $offset, 'limit' => self::DATASET_PAGE_SIZE]],
+                deadline: $deadline,
+                response: $response,
+            ));
+
+            foreach ($items as $position => $item) {
+                try {
+                    if (! is_array($item)) {
+                        throw new InvalidArgumentException('Item must be an object');
+                    }
+
+                    $images[] = ConvertedImage::fromArray($item);
+                } catch (InvalidArgumentException $e) {
+                    $index = $offset + $position;
+
+                    throw new ApiException("Invalid dataset item at index {$index}: ".$e->getMessage(), 0, $e);
+                }
+            }
+
+            if (count($items) < self::DATASET_PAGE_SIZE) {
+                $total = $response?->getHeaderLine('X-Apify-Pagination-Total') ?? '';
+
+                if (! ctype_digit($total) || (int) $total <= $offset + self::DATASET_PAGE_SIZE) {
+                    return $images;
+                }
             }
         }
-
-        return $images;
     }
 
     /**
@@ -1206,7 +1232,7 @@ final class Client
 
     /**
      * Sends a request, retrying what `Support\Retrier` allows. With a deadline, `$retrySkipped` is set when
-     * only the deadline prevented a retry.
+     * only the deadline prevented a retry. `$response` is set to the successful response, for its headers.
      *
      * @param  array<string, mixed>  $options
      * @return array<mixed>
@@ -1222,6 +1248,7 @@ final class Client
         ?int $maxRetries = null,
         ?float $deadline = null,
         bool &$retrySkipped = false,
+        ?ResponseInterface &$response = null,
     ): array {
         $options['headers'] = [
             'Authorization' => 'Bearer '.$this->resolveApiKey(),
